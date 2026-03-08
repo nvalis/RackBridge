@@ -5,6 +5,8 @@ A VCV Rack 2 plugin that exposes a WebSocket JSON-RPC 2.0 server for external pa
 > [!WARNING]
 > This plugin is fully "vibecoded". I did basic testing but cannot guarantee for anything, use at your own risk.
 
+![RackBridge module](doc/Screenshot.png)
+
 ## Installation
 
 Build the plugin against your VCV Rack SDK:
