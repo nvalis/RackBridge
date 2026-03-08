@@ -1,0 +1,12 @@
+[project]
+name = "rackbridge"
+version = "0.1.0"
+description = "Python client for RackBridge — control VCV Rack 2 over WebSocket"
+requires-python = ">=3.10"
+dependencies = [
+    "websocket-client>=1.6.0",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"

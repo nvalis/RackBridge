@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="60.96" height="380" viewBox="0 0 60.96 380">
+  <!-- 4HP panel: 60.96px wide, 380px tall (at 75dpi: 20.32mm x 128.5mm) -->
+  <!-- Background -->
+  <rect width="60.96" height="380" fill="#2a2a2a"/>
+  <!-- Top rail -->
+  <rect x="0" y="0" width="60.96" height="14" fill="#1a1a1a"/>
+  <!-- Bottom rail -->
+  <rect x="0" y="366" width="60.96" height="14" fill="#1a1a1a"/>
+  <!-- Title -->
+  <text x="30.48" y="38" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#e0e0e0" font-weight="bold">RACK</text>
+  <text x="30.48" y="52" text-anchor="middle" font-family="sans-serif" font-size="10" fill="#e0e0e0" font-weight="bold">BRIDGE</text>
+  <!-- Status label -->
+  <text x="30.48" y="90" text-anchor="middle" font-family="sans-serif" font-size="8" fill="#888888">STATUS</text>
+  <!-- Separator -->
+  <line x1="8" y1="110" x2="52.96" y2="110" stroke="#444444" stroke-width="0.5"/>
+  <!-- Address section -->
+  <text x="30.48" y="121" text-anchor="middle" font-family="sans-serif" font-size="8" fill="#888888">PORT</text>
+  <!-- Separator -->
+  <line x1="8" y1="150" x2="52.96" y2="150" stroke="#444444" stroke-width="0.5"/>
+  <!-- Clients section -->
+  <text x="30.48" y="161" text-anchor="middle" font-family="sans-serif" font-size="8" fill="#888888">CLIENTS</text>
+  <!-- Separator -->
+  <line x1="8" y1="190" x2="52.96" y2="190" stroke="#444444" stroke-width="0.5"/>
+  <!-- Activity section -->
+  <text x="30.48" y="228" text-anchor="middle" font-family="sans-serif" font-size="8" fill="#888888">ACTIVITY</text>
+</svg>

@@ -1,0 +1,31 @@
+# Build artifacts
+build/
+plugin.so
+plugin.dylib
+plugin.dll
+
+# Distribution
+dist/
+
+# Dependency files
+dep/
+
+# Generated SVG panels (built from res/src/)
+res/*.svg
+!res/src/
+
+# Python
+__pycache__/
+*.pyc
+*.egg-info/
+.venv/
+
+# Backup files
+*.bak
+
+# Editors
+*.swp
+*.swo
+*~
+.idea/
+.vscode/

@@ -1,0 +1,17 @@
+{
+  "slug": "RackBridge",
+  "name": "RackBridge",
+  "version": "2.0.0",
+  "license": "GPL-3.0-or-later",
+  "brand": "RackBridge",
+  "author": "novalis",
+  "description": "WebSocket JSON-RPC bridge for external patch control",
+  "modules": [
+    {
+      "slug": "Bridge",
+      "name": "Bridge",
+      "description": "WebSocket server for JSON-RPC patch control",
+      "tags": ["Utility", "Controller"]
+    }
+  ]
+}
