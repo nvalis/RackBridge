@@ -2,6 +2,9 @@
 
 A VCV Rack 2 plugin that exposes a WebSocket JSON-RPC 2.0 server for external patch control. Add, remove, and configure modules, connect cables, read voltages, and manage patches — all from any language that speaks WebSocket.
 
+> [!WARNING]
+> This plugin is fully "vibecoded". I did basic testing but cannot guarantee for anything, use at your own risk.
+
 ## Installation
 
 Build the plugin against your VCV Rack SDK:
