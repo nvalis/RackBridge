@@ -1,6 +1,7 @@
 #include "BridgeServer.hpp"
 #include <rack.hpp>
 #include <tag.hpp>
+#include <algorithm>
 #include <chrono>
 #include <thread>
 
@@ -247,6 +248,70 @@ void BridgeServer::registerRpcs() {
 		return result;
 	});
 
+	// plugin.search — {query?, tag?, plugin?, limit?}
+	rpcHandler.registerMethod("plugin.search", [this](const json& params) -> json {
+		contextSet(rackContext);
+
+		std::string queryLower, tagLower, pluginFilter;
+		int limit = params.value("limit", 0); // 0 = no limit
+
+		if (params.contains("query")) {
+			queryLower = params["query"].get<std::string>();
+			std::transform(queryLower.begin(), queryLower.end(), queryLower.begin(), ::tolower);
+		}
+		if (params.contains("tag")) {
+			tagLower = params["tag"].get<std::string>();
+			std::transform(tagLower.begin(), tagLower.end(), tagLower.begin(), ::tolower);
+		}
+		if (params.contains("plugin"))
+			pluginFilter = params["plugin"].get<std::string>();
+
+		json result = json::array();
+
+		for (auto* p : plugin::plugins) {
+			if (!pluginFilter.empty() && p->slug != pluginFilter)
+				continue;
+			for (auto* m : p->models) {
+				// Tag filter: any tag must match
+				if (!tagLower.empty()) {
+					bool tagMatch = false;
+					for (int tagId : m->tagIds) {
+						std::string t = tag::getTag(tagId);
+						std::transform(t.begin(), t.end(), t.begin(), ::tolower);
+						if (t.find(tagLower) != std::string::npos) { tagMatch = true; break; }
+					}
+					if (!tagMatch) continue;
+				}
+				// Query filter: substring match against name, slug, description
+				if (!queryLower.empty()) {
+					auto toLower = [](std::string s) {
+						std::transform(s.begin(), s.end(), s.begin(), ::tolower);
+						return s;
+					};
+					bool hit = toLower(m->name).find(queryLower) != std::string::npos
+					        || toLower(m->slug).find(queryLower) != std::string::npos
+					        || toLower(m->description).find(queryLower) != std::string::npos;
+					if (!hit) continue;
+				}
+				// Build tags array
+				json tags = json::array();
+				for (int tagId : m->tagIds)
+					tags.push_back(tag::getTag(tagId));
+				result.push_back({
+					{"plugin", p->slug},
+					{"model", m->slug},
+					{"name", m->name},
+					{"description", m->description},
+					{"tags", tags}
+				});
+				if (limit > 0 && static_cast<int>(result.size()) >= limit)
+					goto done;
+			}
+		}
+		done:
+		return result;
+	});
+
 	// param.get — {moduleId, paramId}
 	rpcHandler.registerMethod("param.get", [this](const json& params) -> json {
 		contextSet(rackContext);
@@ -473,4 +538,5 @@ void BridgeServer::registerRpcs() {
 	uiMethod("patch.list");
 	uiMethod("patch.save");
 	uiMethod("patch.load");
+	uiMethod("module.getData");
 }

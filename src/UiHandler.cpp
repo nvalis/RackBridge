@@ -1,6 +1,8 @@
 #include "UiHandler.hpp"
 #include <rack.hpp>
 #include <patch.hpp>
+#include <algorithm>
+#include <map>
 
 using namespace rack;
 
@@ -11,6 +13,50 @@ static json rpcError(int code, const std::string& message) {
 // Helper: find ModuleWidget by engine module ID
 static app::ModuleWidget* findModuleWidget(int64_t moduleId) {
 	return APP->scene->rack->getModule(moduleId);
+}
+
+/// Resolve a port index: if the JSON value is a string, search by name
+/// (case-insensitive). Otherwise use the integer value directly.
+static int resolvePortId(const json& val,
+                         const std::vector<engine::PortInfo*>& portInfos,
+                         int portCount,
+                         bool& found) {
+	if (val.is_string()) {
+		std::string name = val.get<std::string>();
+		std::string nameLower = name;
+		std::transform(nameLower.begin(), nameLower.end(), nameLower.begin(), ::tolower);
+		for (int i = 0; i < static_cast<int>(portInfos.size()) && i < portCount; i++) {
+			if (!portInfos[i]) continue;
+			std::string pname = portInfos[i]->name;
+			std::transform(pname.begin(), pname.end(), pname.begin(), ::tolower);
+			if (pname == nameLower) { found = true; return i; }
+		}
+		found = false;
+		return -1;
+	}
+	found = true;
+	return val.get<int>();
+}
+
+/// Resolve a param index: if the JSON value is a string, search by name
+/// (case-insensitive). Otherwise use the integer value directly.
+static int resolveParamId(const json& val,
+                          engine::Module* mod,
+                          bool& found) {
+	if (val.is_string()) {
+		std::string name = val.get<std::string>();
+		std::string nameLower = name;
+		std::transform(nameLower.begin(), nameLower.end(), nameLower.begin(), ::tolower);
+		for (int i = 0; i < static_cast<int>(mod->paramQuantities.size()); i++) {
+			std::string pname = mod->paramQuantities[i]->getLabel();
+			std::transform(pname.begin(), pname.end(), pname.begin(), ::tolower);
+			if (pname == nameLower) { found = true; return i; }
+		}
+		found = false;
+		return -1;
+	}
+	found = true;
+	return val.get<int>();
 }
 
 // Helper: serialize a single module's info (needs UI thread for widget data)
@@ -108,14 +154,7 @@ static json moduleAdd(const json& params) {
 	h->setModule(mw);
 	APP->history->push(h);
 
-	return {
-		{"id", mod->id},
-		{"plugin", pluginSlug},
-		{"model", modelSlug},
-		{"name", model->name},
-		{"position", {{"x", mw->getGridPosition().x}, {"y", mw->getGridPosition().y}}},
-		{"size", {{"width", mw->getGridSize().x}, {"height", mw->getGridSize().y}}}
-	};
+	return serializeModule(mw);
 }
 
 // ── module.remove ───────────────────────────────────────────────────────────
@@ -206,13 +245,25 @@ static json moduleList(const json& params) {
 }
 
 // ── module.describe ─────────────────────────────────────────────────────────
-// params: {moduleId}
+// params: {moduleId} or {moduleIds: [...]}
 static json moduleDescribe(const json& params) {
+	// Array form: {moduleIds: [111, 222, ...]}
+	if (params.contains("moduleIds")) {
+		json result = json::array();
+		for (auto& idVal : params.at("moduleIds")) {
+			int64_t moduleId = idVal.get<int64_t>();
+			app::ModuleWidget* mw = findModuleWidget(moduleId);
+			if (!mw)
+				return rpcError(-1, "Module not found: " + std::to_string(moduleId));
+			result.push_back(serializeModule(mw));
+		}
+		return result;
+	}
+	// Single form: {moduleId: 111}
 	int64_t moduleId = params.at("moduleId").get<int64_t>();
 	app::ModuleWidget* mw = findModuleWidget(moduleId);
 	if (!mw)
 		return rpcError(-1, "Module not found: " + std::to_string(moduleId));
-
 	return serializeModule(mw);
 }
 
@@ -247,11 +298,10 @@ static json cableList(const json& params) {
 
 // ── cable.add ───────────────────────────────────────────────────────────────
 // params: {outputModuleId, outputPortId, inputModuleId, inputPortId}
+// portId fields accept either an integer index or a string port name
 static json cableAdd(const json& params) {
 	int64_t outModId = params.at("outputModuleId").get<int64_t>();
-	int outPortId = params.at("outputPortId").get<int>();
 	int64_t inModId = params.at("inputModuleId").get<int64_t>();
-	int inPortId = params.at("inputPortId").get<int>();
 
 	app::ModuleWidget* outMw = findModuleWidget(outModId);
 	if (!outMw)
@@ -260,6 +310,18 @@ static json cableAdd(const json& params) {
 	app::ModuleWidget* inMw = findModuleWidget(inModId);
 	if (!inMw)
 		return rpcError(-1, "Input module not found: " + std::to_string(inModId));
+
+	bool outFound, inFound;
+	int outPortId = resolvePortId(params.at("outputPortId"),
+	                              outMw->module->outputInfos,
+	                              (int)outMw->module->outputs.size(), outFound);
+	if (!outFound)
+		return rpcError(-5, "Output port not found: " + params.at("outputPortId").dump());
+	int inPortId = resolvePortId(params.at("inputPortId"),
+	                             inMw->module->inputInfos,
+	                             (int)inMw->module->inputs.size(), inFound);
+	if (!inFound)
+		return rpcError(-5, "Input port not found: " + params.at("inputPortId").dump());
 
 	app::PortWidget* outPort = outMw->getOutput(outPortId);
 	if (!outPort)
@@ -313,15 +375,20 @@ static json cableRemove(const json& params) {
 }
 
 // ── param.set ───────────────────────────────────────────────────────────────
-// params: {moduleId, paramId, value}
+// params: {moduleId, paramId|param (int index or string name), value}
 static json paramSet(const json& params) {
 	int64_t moduleId = params.at("moduleId").get<int64_t>();
-	int paramId = params.at("paramId").get<int>();
 	float value = params.at("value").get<float>();
 
 	engine::Module* mod = APP->engine->getModule(moduleId);
 	if (!mod)
 		return rpcError(-1, "Module not found: " + std::to_string(moduleId));
+
+	bool paramFound;
+	json paramKey = params.contains("param") ? params.at("param") : params.at("paramId");
+	int paramId = resolveParamId(paramKey, mod, paramFound);
+	if (!paramFound)
+		return rpcError(-5, "Param not found: " + paramKey.dump());
 
 	if (paramId < 0 || paramId >= static_cast<int>(mod->paramQuantities.size()))
 		return rpcError(-5, "Invalid paramId: " + std::to_string(paramId));
@@ -373,37 +440,43 @@ static json patchLoad(const json& params) {
 
 // ── Reference resolution for batch ──────────────────────────────────────────
 
-/// Recursively resolve "$N.field" strings in a JSON value using prior results.
-static json resolveRefs(const json& value, const std::vector<json>& results) {
+/// Recursively resolve "$N.field" or "$name.field" strings in a JSON value.
+static json resolveRefs(const json& value,
+                        const std::vector<json>& results,
+                        const std::map<std::string, json>& named) {
 	if (value.is_string()) {
 		std::string s = value.get<std::string>();
-		// Match "$N.field" pattern
 		if (s.size() >= 3 && s[0] == '$') {
 			size_t dot = s.find('.');
 			if (dot != std::string::npos) {
-				int idx = std::stoi(s.substr(1, dot - 1));
+				std::string key = s.substr(1, dot - 1);
 				std::string field = s.substr(dot + 1);
-				if (idx >= 0 && idx < static_cast<int>(results.size())) {
-					if (results[idx].contains(field)) {
-						return results[idx][field];
+				// Try named map first
+				auto it = named.find(key);
+				if (it != named.end() && it->second.contains(field))
+					return it->second[field];
+				// Fall back to positional index (key must be a number)
+				try {
+					int idx = std::stoi(key);
+					if (idx >= 0 && idx < static_cast<int>(results.size())) {
+						if (results[idx].contains(field))
+							return results[idx][field];
 					}
-				}
+				} catch (...) {}
 			}
 		}
 		return value;
 	}
 	if (value.is_object()) {
 		json out = json::object();
-		for (auto& [k, v] : value.items()) {
-			out[k] = resolveRefs(v, results);
-		}
+		for (auto& [k, v] : value.items())
+			out[k] = resolveRefs(v, results, named);
 		return out;
 	}
 	if (value.is_array()) {
 		json out = json::array();
-		for (auto& v : value) {
-			out.push_back(resolveRefs(v, results));
-		}
+		for (auto& v : value)
+			out.push_back(resolveRefs(v, results, named));
 		return out;
 	}
 	return value;
@@ -425,6 +498,7 @@ static json batchExecute(const json& params) {
 	complex->name = "batch";
 
 	std::vector<json> results;
+	std::map<std::string, json> namedResults;
 	auto* histState = APP->history;
 
 	for (size_t i = 0; i < ops.size(); i++) {
@@ -432,8 +506,8 @@ static json batchExecute(const json& params) {
 		std::string method = op.at("method").get<std::string>();
 		json opParams = op.value("params", json::object());
 
-		// Resolve $N.field references
-		opParams = resolveRefs(opParams, results);
+		// Resolve $N.field and $name.field references
+		opParams = resolveRefs(opParams, results, namedResults);
 
 		// Track history before this sub-op
 		int indexBefore = histState->actionIndex;
@@ -458,6 +532,9 @@ static json batchExecute(const json& params) {
 		}
 
 		results.push_back(result);
+		// Register named reference if "as" key is present
+		if (op.contains("as") && op["as"].is_string())
+			namedResults[op["as"].get<std::string>()] = result;
 	}
 
 	// Push the complex action as a single undo step
@@ -468,6 +545,27 @@ static json batchExecute(const json& params) {
 	}
 
 	return results;
+}
+
+// ── module.getData ───────────────────────────────────────────────────────────
+// params: {moduleId}
+static json moduleGetData(const json& params) {
+	int64_t moduleId = params.at("moduleId").get<int64_t>();
+	app::ModuleWidget* mw = findModuleWidget(moduleId);
+	if (!mw)
+		return rpcError(-1, "Module not found: " + std::to_string(moduleId));
+
+	json_t* dataJ = mw->module->dataToJson();
+	json data;
+	if (dataJ) {
+		char* s = json_dumps(dataJ, JSON_COMPACT);
+		if (s) {
+			data = json::parse(s);
+			free(s);
+		}
+		json_decref(dataJ);
+	}
+	return {{"moduleId", moduleId}, {"data", data}};
 }
 
 // ── Dispatch (single op, used by batch and direct calls) ────────────────────
@@ -488,6 +586,7 @@ static json dispatchSingle(const std::string& method, const json& params) {
 	if (method == "patch.list") return patchList(params);
 	if (method == "patch.save") return patchSave(params);
 	if (method == "patch.load") return patchLoad(params);
+	if (method == "module.getData") return moduleGetData(params);
 	return rpcError(-32601, "Unknown method: " + method);
 }
 

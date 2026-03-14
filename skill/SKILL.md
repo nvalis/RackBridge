@@ -28,7 +28,6 @@ uv run skill/rackbridge.py discover
 ```
 
 This returns:
-- **api**: All available RPC methods with parameter schemas
 - **engine**: Sample rate, frame count, block size
 - **modules**: Lightweight list of every module currently in the patch (id, plugin, model, name)
 
@@ -45,23 +44,36 @@ $RB call module.list
 # Describe a single module
 $RB call module.describe '{"moduleId": 12345}'
 
+# Describe multiple modules at once
+$RB call module.describe '{"moduleIds": [12345, 67890]}'
+
 # Add a module
 $RB call module.add '{"plugin": "Fundamental", "model": "VCO"}'
 
 # Add a module at a specific position
 $RB call module.add '{"plugin": "Fundamental", "model": "VCO", "position": {"x": 20, "y": 0}}'
 
-# Connect two ports (output port 0 of module A to input port 0 of module B)
+# Connect two ports — by index or by name (case-insensitive)
 $RB call cable.add '{"outputModuleId": 111, "outputPortId": 0, "inputModuleId": 222, "inputPortId": 0}'
+$RB call cable.add '{"outputModuleId": 111, "outputPortId": "Sine", "inputModuleId": 222, "inputPortId": "Audio"}'
 
-# Set a parameter
+# Set a parameter — by index or by name (case-insensitive)
 $RB call param.set '{"moduleId": 111, "paramId": 0, "value": 0.5}'
+$RB call param.set '{"moduleId": 111, "param": "Frequency", "value": 0.5}'
 
 # Read a voltage
 $RB call port.getVoltage '{"moduleId": 111, "type": "output", "portId": 0}'
 
 # List installed plugins and available modules
 $RB call plugin.list
+
+# Search plugins by name, tag, or plugin slug (much faster than filtering plugin.list)
+$RB call plugin.search '{"query": "vco"}'
+$RB call plugin.search '{"tag": "Oscillator", "limit": 20}'
+$RB call plugin.search '{"plugin": "Fundamental"}'
+
+# Get a module's internal data (patch state, preset contents)
+$RB call module.getData '{"moduleId": 12345}'
 
 # List cables (optionally filtered to a module)
 $RB call cable.list
@@ -70,16 +82,16 @@ $RB call cable.list '{"moduleId": 111}'
 
 ## Batch Operations
 
-For multi-step operations (add modules + wire them), use `batch` to create a single undo step. Use `$N.field` to reference results from earlier operations:
+For multi-step operations (add modules + wire them), use `batch` to create a single undo step. Use `$N.field` to reference results by position, or give an op an `"as"` name and reference it as `$name.field`:
 
 ```bash
 $RB call batch '{
   "ops": [
-    {"method": "module.add", "params": {"plugin": "Fundamental", "model": "VCO"}},
-    {"method": "module.add", "params": {"plugin": "Fundamental", "model": "VCF"}},
+    {"method": "module.add", "params": {"plugin": "Fundamental", "model": "VCO"}, "as": "vco"},
+    {"method": "module.add", "params": {"plugin": "Fundamental", "model": "VCF"}, "as": "vcf"},
     {"method": "cable.add", "params": {
-      "outputModuleId": "$0.id", "outputPortId": 0,
-      "inputModuleId": "$1.id", "inputPortId": 0
+      "outputModuleId": "$vco.id", "outputPortId": "Sine",
+      "inputModuleId": "$vcf.id", "inputPortId": "Audio"
     }}
   ]
 }'
@@ -98,6 +110,7 @@ If any operation in a batch fails, all previous operations are rolled back.
 When working with a module for the first time:
 1. `module.describe` it to see all params (with names, values, min/max) and ports (with names, connection status)
 2. Params and ports are 0-indexed, listed in the order they appear on the module panel (typically top-to-bottom, left-to-right)
+3. You can use string names instead of integer IDs in `cable.add` (`outputPortId`/`inputPortId`) and `param.set` (`param`). Names are case-insensitive.
 
 ## Signal Monitoring
 
@@ -153,7 +166,7 @@ If the connection fails, check that:
 1. **Start with `discover`** to see the API and current patch state
 2. **Use `module.describe`** before connecting cables to learn port IDs and names
 3. **Use `batch`** for related operations (add + wire) so they're a single undo step
-4. **Use `plugin.list`** to find available modules when the user asks for something by description rather than exact slug
+4. **Use `plugin.search`** to find modules by name/tag/description — much cheaper than `plugin.list` when you know roughly what you're looking for
 5. **Use signal monitoring** (`cable.getSignal`, `cable.getAverage`, `cable.getFFT`) to analyze what a patch is doing — classify signals as DC/CV, LFO, audio, or silent based on frequency content and RMS levels
 
 ## Handling $ARGUMENTS

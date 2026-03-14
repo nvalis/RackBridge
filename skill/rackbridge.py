@@ -381,7 +381,7 @@ def cmd_discover(rb: RackBridge):
         modules = []
         stats = {}
 
-    print(toons.dumps({"api": API_SCHEMA, "connection": rb.url, "engine": stats, "modules": modules}))
+    print(toons.dumps({"connection": rb.url, "engine": stats, "modules": modules}))
 
 
 def cmd_status(rb: RackBridge):
