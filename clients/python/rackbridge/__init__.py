@@ -194,9 +194,17 @@ class RackBridge:
         """List all modules with full detail (position, params, ports)."""
         return self.call("module.list")
 
-    def describe_module(self, module_id: int) -> dict[str, Any]:
-        """Get detailed info for a single module."""
-        return self.call("module.describe", {"moduleId": module_id})
+    def describe_module(self, module_id: int, summary: bool = False) -> dict[str, Any]:
+        """Get detailed info for a single module.
+
+        Args:
+            summary: If True, return only named params/ports (much smaller response).
+        """
+        return self.call("module.describe", {"moduleId": module_id, "summary": summary})
+
+    def get_module_ports(self, module_id: int) -> dict[str, Any]:
+        """Get only inputs/outputs for a module (no params). Cheaper than describe_module."""
+        return self.call("module.ports", {"moduleId": module_id})
 
     # -- Cables ----------------------------------------------------------------
 
@@ -312,12 +320,29 @@ class RackBridge:
         return self.call("param.get", {"moduleId": module_id, "paramId": param_id})
 
     def set_param(
-        self, module_id: int, param_id: int, value: float
+        self, module_id: int, param_id: int | str, value: float
     ) -> dict[str, Any]:
-        """Set a parameter's value. Returns new and old value."""
+        """Set a parameter's value. Returns new and old value.
+
+        param_id can be an integer index or a string name (case-insensitive).
+        """
+        key = "param" if isinstance(param_id, str) else "paramId"
         return self.call(
             "param.set",
-            {"moduleId": module_id, "paramId": param_id, "value": value},
+            {"moduleId": module_id, key: param_id, "value": value},
+        )
+
+    def param_to_normalized(
+        self, module_id: int, param_id: int, display_value: float
+    ) -> dict[str, Any]:
+        """Convert a display-unit value to a normalized param value.
+
+        Useful when you know the desired value in physical units (e.g. Hz)
+        but need the normalized [minValue, maxValue] value for param.set.
+        """
+        return self.call(
+            "param.toNormalized",
+            {"moduleId": module_id, "paramId": param_id, "displayValue": display_value},
         )
 
     # -- Ports -----------------------------------------------------------------
@@ -355,11 +380,40 @@ class RackBridge:
         """
         return self.call("batch", {"ops": ops})
 
+    # -- Ports -----------------------------------------------------------------
+
+    def get_connections(self, module_id: int) -> dict[str, Any]:
+        """Get a map of connected ports for a module.
+
+        Returns {inputs: {portId → cableId}, outputs: {portId → [cableId]}}.
+        Useful for checking which ports are occupied before cable.add.
+        """
+        return self.call("port.getConnections", {"moduleId": module_id})
+
     # -- Patch -----------------------------------------------------------------
 
     def list_patch(self) -> dict[str, Any]:
         """Get full patch state: path, sampleRate, modules, cables."""
         return self.call("patch.list")
+
+    def patch_summary(self) -> list[dict[str, Any]]:
+        """Get lightweight patch overview: [{id, plugin, model, position, size, connectedInputs, connectedOutputs}].
+
+        Much smaller than list_patch — no params or port lists.
+        Good for layout work and spotting orphan modules.
+        """
+        return self.call("patch.summary")
+
+    def patch_positions(self) -> dict[str, dict[str, float]]:
+        """Get a map of moduleId → {x, y, width, height} for all modules.
+
+        Useful for verifying positions after batch moves.
+        """
+        return self.call("patch.positions")
+
+    def rack_info(self) -> dict[str, Any]:
+        """Get coordinate system documentation for the rack grid."""
+        return self.call("rack.info")
 
     def save_patch(self, path: str) -> dict[str, Any]:
         """Save the current patch to a file."""

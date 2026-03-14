@@ -207,6 +207,9 @@ void BridgeServer::registerRpcs() {
 		for (int64_t id : ids) {
 			engine::Module* mod = APP->engine->getModule(id);
 			if (mod) {
+				int connectedInputs = 0, connectedOutputs = 0;
+				for (auto& p : mod->inputs)  if (p.isConnected()) connectedInputs++;
+				for (auto& p : mod->outputs) if (p.isConnected()) connectedOutputs++;
 				result.push_back({
 					{"id", id},
 					{"plugin", mod->model->plugin->slug},
@@ -214,7 +217,9 @@ void BridgeServer::registerRpcs() {
 					{"name", mod->model->name},
 					{"numParams", mod->paramQuantities.size()},
 					{"numInputs", mod->inputs.size()},
-					{"numOutputs", mod->outputs.size()}
+					{"numOutputs", mod->outputs.size()},
+					{"connectedInputs", connectedInputs},
+					{"connectedOutputs", connectedOutputs}
 				});
 			}
 		}
@@ -530,13 +535,66 @@ void BridgeServer::registerRpcs() {
 	uiMethod("module.randomize");
 	uiMethod("module.list");
 	uiMethod("module.describe");
+	uiMethod("module.ports");
 	uiMethod("cable.list");
 	uiMethod("cable.add");
 	uiMethod("cable.remove");
 	uiMethod("param.set");
 	uiMethod("batch");
 	uiMethod("patch.list");
+	uiMethod("patch.summary");
+	uiMethod("patch.positions");
 	uiMethod("patch.save");
 	uiMethod("patch.load");
 	uiMethod("module.getData");
+	uiMethod("port.getConnections");
+
+	// rack.info — document coordinate system for AI clients
+	rpcHandler.registerMethod("rack.info", [this](const json& params) -> json {
+		contextSet(rackContext);
+		return {
+			{"gridUnit", "HP"},
+			{"rowHeightHP", 3},
+			{"HP_per_column", 1},
+			{"pixelsPerHP", 15.24},
+			{"notes", {
+				"position.x is in HP columns (1HP = 15.24px)",
+				"position.y is in rack rows (1 row = 3U = 45.72px)",
+				"y=N+1 places a module directly below y=N",
+				"size.width is in HP, size.height is in rack rows (always 1 for standard modules)",
+				"To place modules side-by-side: set same y, increment x by size.width",
+				"module.add without position auto-places; use position explicitly for layout control"
+			}}
+		};
+	});
+
+	// param.toNormalized — convert a display value to normalized [0,1]
+	rpcHandler.registerMethod("param.toNormalized", [this](const json& params) -> json {
+		contextSet(rackContext);
+		int64_t moduleId = params.at("moduleId").get<int64_t>();
+		int paramId = params.at("paramId").get<int>();
+		float displayValue = params.at("displayValue").get<float>();
+
+		engine::Module* mod = APP->engine->getModule(moduleId);
+		if (!mod)
+			return rpcError(-1, "Module not found: " + std::to_string(moduleId));
+		if (paramId < 0 || paramId >= static_cast<int>(mod->paramQuantities.size()))
+			return rpcError(-5, "Invalid paramId: " + std::to_string(paramId));
+
+		engine::ParamQuantity* pq = mod->paramQuantities[paramId];
+		float minV = pq->getMinValue();
+		float maxV = pq->getMaxValue();
+		float range = maxV - minV;
+		float normalized = (range != 0.0f) ? ((displayValue - minV) / range) : 0.0f;
+		normalized = std::max(0.0f, std::min(1.0f, normalized));
+		// Convert normalized [0,1] to param value
+		float paramValue = minV + normalized * range;
+		return {
+			{"paramId", paramId},
+			{"displayValue", displayValue},
+			{"value", paramValue},
+			{"minValue", minV},
+			{"maxValue", maxV}
+		};
+	});
 }

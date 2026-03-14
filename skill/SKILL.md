@@ -29,7 +29,9 @@ uv run skill/rackbridge.py discover
 
 This returns:
 - **engine**: Sample rate, frame count, block size
-- **modules**: Lightweight list of every module currently in the patch (id, plugin, model, name)
+- **modules**: Lightweight list of every module in the patch (id, plugin, model, name, numInputs, numOutputs, **connectedInputs**, **connectedOutputs**)
+
+The `connectedInputs`/`connectedOutputs` counts let you immediately spot orphan modules (both zero) without further round-trips.
 
 Use this to understand the current patch state before making changes.
 
@@ -102,15 +104,38 @@ If any operation in a batch fails, all previous operations are rolled back.
 ## Module Placement
 
 - Positions are in HP grid units: `{"x": column, "y": row}`
+- `y` is in rack rows (3U each): `y=0` is the top, `y=1` is directly below `y=0`
+- `x` is in HP columns: `x=N+width` places a module directly to the right of one at `x=N` with that width
+- `size.height` is always 1 for standard Eurorack modules (all modules are 3U)
 - To place a module next to an existing one, first `module.describe` the neighbor to get its position and width, then set `x = neighbor.x + neighbor.width`
-- If you omit `position`, Rack will auto-place the module
+- If you omit `position`, Rack will auto-place the module (often far from existing modules — specify position explicitly for layout work)
+- Run `rack.info` to get the full coordinate system reference
+
+```bash
+# Get coordinate system documentation
+$RB call rack.info
+```
 
 ## Finding Port and Parameter IDs
 
 When working with a module for the first time:
 1. `module.describe` it to see all params (with names, values, min/max) and ports (with names, connection status)
-2. Params and ports are 0-indexed, listed in the order they appear on the module panel (typically top-to-bottom, left-to-right)
-3. You can use string names instead of integer IDs in `cable.add` (`outputPortId`/`inputPortId`) and `param.set` (`param`). Names are case-insensitive.
+2. For complex modules (many params), use `module.describe '{"moduleId": N, "summary": true}'` to get only named params/ports — avoids flooding context with unnamed `#N` entries
+3. Use `module.ports` to get only inputs/outputs without params — cheaper when you just need wiring info
+4. Params and ports are 0-indexed, listed in the order they appear on the module panel (typically top-to-bottom, left-to-right)
+5. You can use string names instead of integer IDs in `cable.add` (`outputPortId`/`inputPortId`) and `param.set` (`param`). Names are case-insensitive.
+6. Before `cable.add`, check what's already connected with `port.getConnections '{"moduleId": N}'` — returns `{inputs: {portId→cableId}, outputs: {portId→[cableId]}}`
+
+```bash
+# Summary view (only named params/ports — much smaller)
+$RB call module.describe '{"moduleId": 12345, "summary": true}'
+
+# Ports-only view (no params at all)
+$RB call module.ports '{"moduleId": 12345}'
+
+# Check which ports are already wired before connecting
+$RB call port.getConnections '{"moduleId": 12345}'
+```
 
 ## Signal Monitoring
 
@@ -134,11 +159,38 @@ $RB call cable.getSignal '{"cableId": 12345, "channel": -1}'
 
 Up to 16 probes can be active concurrently. Use `cable.list` to get cable IDs first.
 
+### Signal Classification
+
+Use `cable.getAverage` results to classify signals:
+- **Silent**: `rms ≈ 0` and `max ≈ 0`
+- **DC / stuck**: `min == max` (constant voltage)
+- **Pulsing clock/trigger**: `min == 0` and `max > 0` and `rms > 0`
+- **LFO / audio**: Use `cable.getFFT` to check frequency content
+
+A clock stuck at 10V DC (stopped mid-cycle) looks like `min=max=10` — **not** a running clock. Always check `min == max` to distinguish stuck-high from pulsing.
+
+### Parameter Values
+
+Parameters use normalized [minValue, maxValue] range. To convert a display-unit value (e.g. "200 Hz"):
+
+```bash
+$RB call param.toNormalized '{"moduleId": 111, "paramId": 0, "displayValue": 200}'
+# Returns: {value, paramId, displayValue, minValue, maxValue}
+# Use the returned "value" field in param.set
+```
+
 ## Patch Management
 
 ```bash
-# Get full patch state
+# Get full patch state (large — includes all params/ports for all modules)
 $RB call patch.list
+
+# Lightweight overview — [{id, plugin, model, position, size, connectedInputs, connectedOutputs}]
+# Use this instead of patch.list for layout work or spotting orphan modules
+$RB call patch.summary
+
+# Position map only — {id → {x, y, width, height}} — for verifying batch moves
+$RB call patch.positions
 
 # Save patch
 $RB call patch.save '{"path": "/home/novalis/patches/my_patch.vcv"}'
