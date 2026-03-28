@@ -7,231 +7,109 @@ argument-hint: "[describe|add-module|connect|set-param|generate|...] [args...]"
 
 # VCV Rack 2 — Live Patch Control via RackBridge
 
-You control a running VCV Rack instance through the RackBridge WebSocket plugin. All operations happen live — changes appear immediately in Rack with full undo support (Ctrl+Z).
+You control a running VCV Rack instance via WebSocket. Changes are live with full undo (Ctrl+Z).
 
-## Setup
+**Client:** `uv run skill/rackbridge.py <command>`
 
-The Python client is a single-file script with inline dependencies, run via `uv`:
+## Workflow: Discover → Plan → Execute → Verify
 
-```bash
-uv run skill/rackbridge.py <command>
-```
+**Every patch task MUST follow this sequence.**
 
-Shorthand for examples below: `$RB` means the full command above.
-
-## Discovery — Always Start Here
-
-Before doing anything, run `discover` to learn what's available:
-
+### 1. Discover
 ```bash
 uv run skill/rackbridge.py discover
+uv run skill/rackbridge.py call plugin.search '{"query": "vco"}'
 ```
 
-This returns:
-- **engine**: Sample rate, frame count, block size
-- **modules**: Lightweight list of every module in the patch (id, plugin, model, name, numInputs, numOutputs, **connectedInputs**, **connectedOutputs**)
+### 2. Plan
+Write out the full plan before any commands: modules, signal flow, connections, param settings. Check the Gotchas section.
 
-The `connectedInputs`/`connectedOutputs` counts let you immediately spot orphan modules (both zero) without further round-trips.
-
-Use this to understand the current patch state before making changes.
-
-## Executing Operations
-
-Use `call` for individual operations:
-
+**Never guess port names or param ranges.** For unfamiliar modules, add them first and describe:
 ```bash
-# List all modules with full detail (params, ports, positions)
-$RB call module.list
-
-# Describe a single module
-$RB call module.describe '{"moduleId": 12345}'
-
-# Describe multiple modules at once
-$RB call module.describe '{"moduleIds": [12345, 67890]}'
-
-# Add a module
-$RB call module.add '{"plugin": "Fundamental", "model": "VCO"}'
-
-# Add a module at a specific position
-$RB call module.add '{"plugin": "Fundamental", "model": "VCO", "position": {"x": 20, "y": 0}}'
-
-# Connect two ports — by index or by name (case-insensitive)
-$RB call cable.add '{"outputModuleId": 111, "outputPortId": 0, "inputModuleId": 222, "inputPortId": 0}'
-$RB call cable.add '{"outputModuleId": 111, "outputPortId": "Sine", "inputModuleId": 222, "inputPortId": "Audio"}'
-
-# Set a parameter — by index or by name (case-insensitive)
-$RB call param.set '{"moduleId": 111, "paramId": 0, "value": 0.5}'
-$RB call param.set '{"moduleId": 111, "param": "Frequency", "value": 0.5}'
-
-# Read a voltage
-$RB call port.getVoltage '{"moduleId": 111, "type": "output", "portId": 0}'
-
-# List installed plugins and available modules
-$RB call plugin.list
-
-# Search plugins by name, tag, or plugin slug (much faster than filtering plugin.list)
-$RB call plugin.search '{"query": "vco"}'
-$RB call plugin.search '{"tag": "Oscillator", "limit": 20}'
-$RB call plugin.search '{"plugin": "Fundamental"}'
-
-# Get a module's internal data (patch state, preset contents)
-$RB call module.getData '{"moduleId": 12345}'
-
-# List cables (optionally filtered to a module)
-$RB call cable.list
-$RB call cable.list '{"moduleId": 111}'
+uv run skill/rackbridge.py call module.describe '{"moduleId": N, "summary": true}'
 ```
 
-## Batch Operations
+### 2.5 Setting params to real-unit values
 
-For multi-step operations (add modules + wire them), use `batch` to create a single undo step. Use `$N.field` to reference results by position, or give an op an `"as"` name and reference it as `$name.field`:
-
+Whenever a param target is in real units (Hz, ms, dB, semitones, BPM…), pass `displayValue` directly to `param.set` — no conversion step needed:
 ```bash
-$RB call batch '{
-  "ops": [
-    {"method": "module.add", "params": {"plugin": "Fundamental", "model": "VCO"}, "as": "vco"},
-    {"method": "module.add", "params": {"plugin": "Fundamental", "model": "VCF"}, "as": "vcf"},
-    {"method": "cable.add", "params": {
-      "outputModuleId": "$vco.id", "outputPortId": "Sine",
-      "inputModuleId": "$vcf.id", "inputPortId": "Audio"
-    }}
-  ]
-}'
+uv run skill/rackbridge.py call param.set '{"moduleId": N, "paramId": "Freq", "displayValue": 1000}'
+# → sets the param to 1000 Hz using the same path as the Rack UI
+# → returns {"value": <normalized>, "displayValue": "1000", ...}
 ```
+Never guess, iterate, or run external math. Do not use `param.toNormalized` + `param.set` — `displayValue` in `param.set` is more accurate and fewer calls.
 
-If any operation in a batch fails, all previous operations are rolled back.
+### 3. Execute
+Use `batch` for atomic operations (single undo step). Use `$name.field` to reference earlier results:
+```bash
+uv run skill/rackbridge.py call batch '{"ops": [
+  {"method": "module.add", "params": {"plugin": "Fundamental", "model": "VCO"}, "as": "vco"},
+  {"method": "module.add", "params": {"plugin": "Fundamental", "model": "VCF"}, "as": "vcf"},
+  {"method": "cable.add", "params": {
+    "outputModuleId": "$vco.id", "outputPortId": "Saw",
+    "inputModuleId": "$vcf.id", "inputPortId": "In"
+  }},
+  {"method": "param.set", "params": {"moduleId": "$vcf.id", "param": "Freq", "value": 0.5}}
+]}'
+```
+Batch rolls back entirely on any failure. If you don't know port names yet, add modules in one batch, describe them, then wire in a second batch.
+
+### 4. Verify
+```bash
+uv run skill/rackbridge.py call port.getConnections '{"moduleId": N}'          # structural: all connections match plan?
+uv run skill/rackbridge.py call cable.getAverage '{"cableId": N, "duration": 0.3}'  # signal: audio flowing?
+```
+The result includes a `classification` field: `"silent"` = problem upstream; `"dc"` = stuck/not running; `"clock/trigger"` = pulsing gate/clock signal; `"audio"` = audio; `"cv"` = slow CV. Use `duration ≥ 1.0` when checking clocks or sequencers so enough steps are captured.
+
+**At minimum**, verify the final output cable has signal. Report what was built and verification results.
+
+## Key Commands
+
+| Command | Use |
+|---------|-----|
+| `uv run skill/rackbridge.py discover` | Engine state + module list |
+| `uv run skill/rackbridge.py status` | Connection test |
+| `module.add {plugin, model, position?}` | Add module (position in HP grid: `{x: col, y: row}`) |
+| `module.describe {moduleId, summary?}` | Params, ports, values (use `summary:true` to reduce noise) |
+| `module.ports {moduleId}` | Ports only (cheapest wiring info) |
+| `port.getConnections {moduleId}` | What's wired where |
+| `cable.add {outputModuleId, outputPortId, inputModuleId, inputPortId}` | Connect (ports by index or name, case-insensitive) |
+| `param.set {moduleId, paramId\|param, value}` | Set param by normalized 0–1 value |
+| `param.set {moduleId, paramId\|param, displayValue}` | **Preferred for real-unit values** (Hz, ms, dB, BPM…) — uses Rack UI's own conversion, returns achieved displayValue |
+| `cable.getAverage {cableId, duration?}` | Signal stats: avg, rms, min, max |
+| `cable.getFFT {cableId, fftSize?}` | Frequency analysis |
+| `port.getVoltage {moduleId, type, portId}` | Read voltage without cable |
+| `patch.summary` | Lightweight module overview |
+| `patch.save/load {path}` | Save/load patch file |
+| `batch {ops: [...]}` | Atomic multi-op (single undo step) |
 
 ## Module Placement
 
-- Positions are in HP grid units: `{"x": column, "y": row}`
-- `y` is in rack rows (3U each): `y=0` is the top, `y=1` is directly below `y=0`
-- `x` is in HP columns: `x=N+width` places a module directly to the right of one at `x=N` with that width
-- `size.height` is always 1 for standard Eurorack modules (all modules are 3U)
-- To place a module next to an existing one, first `module.describe` the neighbor to get its position and width, then set `x = neighbor.x + neighbor.width`
-- If you omit `position`, Rack will auto-place the module (often far from existing modules — specify position explicitly for layout work)
-- Run `rack.info` to get the full coordinate system reference
+Positions use HP grid: `{x: column, y: row}`. **Always specify a position.** Omitting `position` places the module at the origin (0,0), far from existing modules.
 
-```bash
-# Get coordinate system documentation
-$RB call rack.info
-```
+**How to place correctly:** Run `patch.summary` during Discover to get position and size of every module. Find the **most-populated row** (the `y` value shared by the most modules). Among all modules on that row, find the one with the largest `x + width` — that is your placement anchor. Place new modules at `x = anchor.x + anchor.width`, `y = anchor.y`. Do not assume `y = 0`. If the patch has modules on multiple rows with different `y` values, ignore minority-row modules when computing the anchor — place new modules alongside the main cluster. Place multiple new modules sequentially so they don't overlap. No extra gap — modules butt up directly against each other (`x = rightmost.x + rightmost.width`, not `+ 1` or more).
 
-## Finding Port and Parameter IDs
+**Placing multiple modules in a batch:** `module.add` returns a `nextX` field (= `position.x + size.width`). Use `"$vco.nextX"` as the `x` for the next module in the same batch — this is the only reliable way to chain placements without gaps, since module widths vary and can't be known in advance.
 
-When working with a module for the first time:
-1. `module.describe` it to see all params (with names, values, min/max) and ports (with names, connection status)
-2. For complex modules (many params), use `module.describe '{"moduleId": N, "summary": true}'` to get only named params/ports — avoids flooding context with unnamed `#N` entries
-3. Use `module.ports` to get only inputs/outputs without params — cheaper when you just need wiring info
-4. Params and ports are 0-indexed, listed in the order they appear on the module panel (typically top-to-bottom, left-to-right)
-5. You can use string names instead of integer IDs in `cable.add` (`outputPortId`/`inputPortId`) and `param.set` (`param`). Names are case-insensitive.
-6. Before `cable.add`, check what's already connected with `port.getConnections '{"moduleId": N}'` — returns `{inputs: {portId→cableId}, outputs: {portId→[cableId]}}`
+## Gotchas — Common Failure Modes
 
-```bash
-# Summary view (only named params/ports — much smaller)
-$RB call module.describe '{"moduleId": 12345, "summary": true}'
+Check these during the Plan step.
 
-# Ports-only view (no params at all)
-$RB call module.ports '{"moduleId": 12345}'
-
-# Check which ports are already wired before connecting
-$RB call port.getConnections '{"moduleId": 12345}'
-```
-
-## Signal Monitoring
-
-Read live audio signals from cables without disturbing audio playback (lock-free implementation):
-
-```bash
-# Instantaneous voltage on a cable
-$RB call cable.getSignal '{"cableId": 12345}'
-
-# Average voltage over a time window (blocks until done)
-$RB call cable.getAverage '{"cableId": 12345, "duration": 0.5}'
-# Returns: average, rms, min, max, samples
-
-# FFT analysis of the signal (blocks until done)
-$RB call cable.getFFT '{"cableId": 12345, "fftSize": 4096}'
-# Returns: frequencies[], magnitudes[], magnitudesDb[], peakFrequency, peakMagnitude, frequencyResolution
-
-# Read all polyphony channels
-$RB call cable.getSignal '{"cableId": 12345, "channel": -1}'
-```
-
-Up to 16 probes can be active concurrently. Use `cable.list` to get cable IDs first.
-
-### Signal Classification
-
-Use `cable.getAverage` results to classify signals:
-- **Silent**: `rms ≈ 0` and `max ≈ 0`
-- **DC / stuck**: `min == max` (constant voltage)
-- **Pulsing clock/trigger**: `min == 0` and `max > 0` and `rms > 0`
-- **LFO / audio**: Use `cable.getFFT` to check frequency content
-
-A clock stuck at 10V DC (stopped mid-cycle) looks like `min=max=10` — **not** a running clock. Always check `min == max` to distinguish stuck-high from pulsing.
-
-### Parameter Values
-
-Parameters use normalized [minValue, maxValue] range. To convert a display-unit value (e.g. "200 Hz"):
-
-```bash
-$RB call param.toNormalized '{"moduleId": 111, "paramId": 0, "displayValue": 200}'
-# Returns: {value, paramId, displayValue, minValue, maxValue}
-# Use the returned "value" field in param.set
-```
-
-## Patch Management
-
-```bash
-# Get full patch state (large — includes all params/ports for all modules)
-$RB call patch.list
-
-# Lightweight overview — [{id, plugin, model, position, size, connectedInputs, connectedOutputs}]
-# Use this instead of patch.list for layout work or spotting orphan modules
-$RB call patch.summary
-
-# Position map only — {id → {x, y, width, height}} — for verifying batch moves
-$RB call patch.positions
-
-# Save patch
-$RB call patch.save '{"path": "/home/novalis/patches/my_patch.vcv"}'
-
-# Load patch
-$RB call patch.load '{"path": "/home/novalis/patches/my_patch.vcv"}'
-```
-
-## Connection Check
-
-```bash
-# Quick connectivity test + overview
-$RB status
-```
-
-## Error Handling
-
-If the connection fails, check that:
-1. VCV Rack is running
-2. The Bridge module is added to the patch
-3. The default port (2600) hasn't been changed
-
-## Workflow
-
-1. **Start with `discover`** to see the API and current patch state
-2. **Use `module.describe`** before connecting cables to learn port IDs and names
-3. **Use `batch`** for related operations (add + wire) so they're a single undo step
-4. **Use `plugin.search`** to find modules by name/tag/description — much cheaper than `plugin.list` when you know roughly what you're looking for
-5. **Use signal monitoring** (`cable.getSignal`, `cable.getAverage`, `cable.getFFT`) to analyze what a patch is doing — classify signals as DC/CV, LFO, audio, or silent based on frequency content and RMS levels
+- **Module placed far from patch / on wrong row**: New modules default to (0,0) if no position given. When adding to an existing patch, run `patch.summary` and identify the dominant row (most modules share the same `y`). Place new modules to the right of the rightmost module **on that row** — not the globally rightmost module across all rows.
+- **Adding modules that aren't used**: Only add modules you have a concrete plan to wire and use. If you add a module "in case it's useful" and then don't use it, remove it with `module.remove` before finishing.
+- **Module placement gaps**: Use `x = rightmost.x + rightmost.width` exactly — do not add extra padding. Rack modules are designed to butt up flush against each other.
+- **Setting frequency params — use `displayValue` in `param.set`, never iterate**: Pass `"displayValue": 1000` (a JSON number, not a string) directly to `param.set` to set 1kHz. This uses Rack's own UI conversion and returns the achieved display value. Never binary-search or manually iterate normalized values.
+- **Using Fundamental Random (VCV Random) for clocked melodies**: This module has its own internal clock and interpolation — behavior is specific to this module. When patching a clock into the TRIG input, the internal clock is bypassed and it steps on each trigger — this is correct. However, you **must** use the STEP output (not LIN/SMTH/EXP) and set the SHAPE param to 0% (`displayValue: 0`). Any non-zero SHAPE causes interpolation between values, which sounds like continuous fast movement rather than clean steps. Also set OFST to unipolar (0–10V) for a useful pitch range. Other random/noise modules work differently — always `module.describe` an unfamiliar module before assuming how it responds to triggers. When in doubt, use **Fundamental Noise → S&H** (e.g. CountModula SampleAndHold2) clocked at the BPM — this approach works universally.
+- **Clock modules added via API default to stopped**: Unlike adding via the UI, `module.add` leaves clock modules with Run=0. Always set the Run param to 1 immediately after adding any clock — include it in the same batch as the module add: `{"method": "param.set", "params": {"moduleId": "$clock.id", "paramId": "Run", "value": 1}}`. Do not wait until verification to discover the clock isn't running.
+- **Verifying a clock is running**: After setting the Run param, use `port.getVoltage {"moduleId": N, "type": "output", "portId": 0}` for a quick check — a running clock will show non-zero voltage at least some of the time. For definitive confirmation, use `cable.getAverage {"duration": 2.0}` once the clock is wired and check `classification == "clock/trigger"` and `min != max`. If classification is `"dc"` or `"silent"`, the clock is not running — check the Run param.
+- **Don't stop/restart or replace working modules when debugging**: Never toggle a clock's run param, remove and re-add a module, or otherwise disrupt a working signal chain to "test" it. Use `cable.getAverage` with `duration ≥ 1.5s` to verify signal flow non-destructively. Stopping and restarting a clock resets sequencer state and wastes undo history.
+- **Silent VCA — check Level param first**: When a VCA has signal on its input and CV but outputs nothing, check the Level param immediately via `module.describe` before tracing upstream. Some VCA variants default to Level=0; in other cases a Level param may be set wrong during batch construction. Don't spend many `cable.getAverage` calls searching upstream — inspect the VCA's params first.
+- **Adding effects to an existing patch**: Prefer non-destructive routing. If a mixer is present, check whether it has aux send/return ports and route the effect through those rather than cutting the main output chain. Inserting an effect between the mixer output and the audio interface removes existing connections and is harder to undo.
+- **Effects in send/return loops must be 100% wet**: When routing an effect through a mixer's aux send/return, set the effect's wet/dry mix to fully wet (1.0). The dry signal is already present in the main mix — the return only carries the effect portion. Effect amount is then controlled by the send level on the mixer channel.
 
 ## Handling $ARGUMENTS
 
-Parse the user's command from `$ARGUMENTS`:
-
-- **describe** / **status**: Run `discover` or `status`
-- **add-module `<plugin>:<model>`**: Add a module
-- **connect `<from_id>:<port>` `<to_id>:<port>`**: Add a cable
-- **set-param `<module_id>` `<param_id>` `<value>`**: Set a parameter
-- **analyze**: Read signals on all cables to understand what the patch does (use cable.getSignal, cable.getAverage, cable.getFFT)
-- **generate `<description>`**: Build a patch section from a natural language description
-- **save `<path>`**: Save patch to file
-- **load `<path>`**: Load patch from file
-
-If no subcommand is given, treat the full argument as a natural language request about the current patch. Always run `discover` first to understand what's there.
+- **describe/status**: Run `discover` or `status`
+- **generate `<description>`**: Build patch from natural language
+- **analyze**: Read signals on all cables
+- No subcommand → treat as natural language request. Always follow the workflow.

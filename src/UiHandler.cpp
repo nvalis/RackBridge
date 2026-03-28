@@ -3,6 +3,7 @@
 #include <patch.hpp>
 #include <algorithm>
 #include <map>
+#include <sstream>
 
 using namespace rack;
 
@@ -119,6 +120,7 @@ static json serializeModule(app::ModuleWidget* mw) {
 		{"bypassed", mod->isBypassed()},
 		{"position", {{"x", gridPos.x}, {"y", gridPos.y}}},
 		{"size", {{"width", gridSize.x}, {"height", gridSize.y}}},
+		{"nextX", gridPos.x + gridSize.x},
 		{"params", params},
 		{"inputs", inputs},
 		{"outputs", outputs}
@@ -305,6 +307,7 @@ static json serializeModuleSummary(app::ModuleWidget* mw) {
 		{"bypassed", mod->isBypassed()},
 		{"position", {{"x", gridPos.x}, {"y", gridPos.y}}},
 		{"size", {{"width", gridSize.x}, {"height", gridSize.y}}},
+		{"nextX", gridPos.x + gridSize.x},
 		{"params", params},
 		{"inputs", inputs},
 		{"outputs", outputs}
@@ -478,10 +481,11 @@ static json cableRemove(const json& params) {
 }
 
 // ── param.set ───────────────────────────────────────────────────────────────
-// params: {moduleId, paramId|param (int index or string name), value}
+// params: {moduleId, paramId|param (int index or string name), value | displayValue}
+// Use `value` for a normalized [0,1] value, or `displayValue` for a real-unit
+// value (Hz, ms, dB, etc.) — displayValue uses the same path as the Rack UI.
 static json paramSet(const json& params) {
 	int64_t moduleId = params.at("moduleId").get<int64_t>();
-	float value = params.at("value").get<float>();
 
 	engine::Module* mod = APP->engine->getModule(moduleId);
 	if (!mod)
@@ -496,9 +500,17 @@ static json paramSet(const json& params) {
 	if (paramId < 0 || paramId >= static_cast<int>(mod->paramQuantities.size()))
 		return rpcError(-5, "Invalid paramId: " + std::to_string(paramId));
 
-	float oldValue = mod->paramQuantities[paramId]->getValue();
-	mod->paramQuantities[paramId]->setValue(value);
-	float newValue = mod->paramQuantities[paramId]->getValue(); // clamped
+	engine::ParamQuantity* pq = mod->paramQuantities[paramId];
+	float oldValue = pq->getValue();
+
+	if (params.contains("displayValue")) {
+		std::ostringstream oss;
+		oss << params.at("displayValue").get<float>();
+		pq->setDisplayValueString(oss.str());
+	} else {
+		pq->setValue(params.at("value").get<float>());
+	}
+	float newValue = pq->getValue(); // clamped
 
 	history::ParamChange* h = new history::ParamChange;
 	h->moduleId = moduleId;
@@ -509,6 +521,7 @@ static json paramSet(const json& params) {
 
 	return {
 		{"value", newValue},
+		{"displayValue", pq->getDisplayValueString()},
 		{"oldValue", oldValue}
 	};
 }

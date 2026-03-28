@@ -14,12 +14,23 @@ Usage:
 from __future__ import annotations
 
 import json
+import os
 import sys
 import threading
+import time
 from typing import Any
 
 import toons
 import websocket
+
+_LOG_PATH = os.path.join(os.path.dirname(__file__), "rackbridge.jsonl")
+_log_lock = threading.Lock()
+
+def _log(entry: dict) -> None:
+    entry["ts"] = time.time()
+    with _log_lock:
+        with open(_LOG_PATH, "a") as f:
+            f.write(json.dumps(entry) + "\n")
 
 
 # ---------------------------------------------------------------------------
@@ -125,15 +136,19 @@ class RackBridge:
         try:
             raw = self._ws.recv()
         except websocket.WebSocketTimeoutException:
+            _log({"method": method, "params": params, "error": "timeout"})
             raise TimeoutError(f"Timed out waiting for response to {method}")
 
         response = json.loads(raw)
 
         if "error" in response:
             err = response["error"]
+            _log({"method": method, "params": params, "error": err})
             _raise_for_error(err["code"], err.get("message", "Unknown error"))
 
-        return response.get("result")
+        result = response.get("result")
+        _log({"method": method, "params": params, "result": result})
+        return result
 
     # -- Convenience methods ---------------------------------------------------
 

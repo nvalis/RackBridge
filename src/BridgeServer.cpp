@@ -568,33 +568,4 @@ void BridgeServer::registerRpcs() {
 		};
 	});
 
-	// param.toNormalized — convert a display value to normalized [0,1]
-	rpcHandler.registerMethod("param.toNormalized", [this](const json& params) -> json {
-		contextSet(rackContext);
-		int64_t moduleId = params.at("moduleId").get<int64_t>();
-		int paramId = params.at("paramId").get<int>();
-		float displayValue = params.at("displayValue").get<float>();
-
-		engine::Module* mod = APP->engine->getModule(moduleId);
-		if (!mod)
-			return rpcError(-1, "Module not found: " + std::to_string(moduleId));
-		if (paramId < 0 || paramId >= static_cast<int>(mod->paramQuantities.size()))
-			return rpcError(-5, "Invalid paramId: " + std::to_string(paramId));
-
-		engine::ParamQuantity* pq = mod->paramQuantities[paramId];
-		float minV = pq->getMinValue();
-		float maxV = pq->getMaxValue();
-		float range = maxV - minV;
-		float normalized = (range != 0.0f) ? ((displayValue - minV) / range) : 0.0f;
-		normalized = std::max(0.0f, std::min(1.0f, normalized));
-		// Convert normalized [0,1] to param value
-		float paramValue = minV + normalized * range;
-		return {
-			{"paramId", paramId},
-			{"displayValue", displayValue},
-			{"value", paramValue},
-			{"minValue", minV},
-			{"maxValue", maxV}
-		};
-	});
 }

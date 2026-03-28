@@ -238,6 +238,20 @@ public:
 		}
 		double rms = std::sqrt(sumSq / n);
 
+		// Classify signal type for easy interpretation
+		std::string classification;
+		float range = maxVal - minVal;
+		if (rms < 0.01)
+			classification = "silent";
+		else if (range < 0.01f)
+			classification = "dc";
+		else if (minVal >= -0.1f && maxVal > 0.5f && avg < maxVal * 0.6)
+			classification = "clock/trigger";  // unipolar pulsing (0 to +V)
+		else if (rms > 0.3 && range > 1.0f)
+			classification = "audio";
+		else
+			classification = "cv";  // slow-moving or bipolar CV
+
 		return {
 			{"ready", true},
 			{"cableId", cableId},
@@ -245,7 +259,8 @@ public:
 			{"rms", rms},
 			{"min", minVal},
 			{"max", maxVal},
-			{"samples", static_cast<int64_t>(n)}
+			{"samples", static_cast<int64_t>(n)},
+			{"classification", classification}
 		};
 	}
 
